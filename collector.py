@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -647,7 +648,93 @@ def read_sources(path: Path) -> list[str]:
     return sources
 
 
+class TelegramPage(HTMLParser):
+    """Read public channel message bodies, publication times and the older-page cursor."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.before = None
+        self.posts: dict[str, tuple[dt.datetime, str]] = {}
+        self.post = None
+        self.depth = 0
+        self.body: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "a" and fields.get("data-before"):
+            self.before = fields["data-before"]
+        if tag == "div" and fields.get("data-post"):
+            self.post = fields["data-post"]
+            self.body = []
+            self.depth = 0
+        if not self.post:
+            return
+        if tag == "div" and (self.depth or "tgme_widget_message_text" in (fields.get("class") or "").split()):
+            self.depth += 1
+        if self.depth and tag in {"br", "pre", "code"}:
+            self.body.append("\n")
+        if tag == "time" and fields.get("datetime") and not self.depth:
+            published = dt.datetime.fromisoformat(fields["datetime"].replace("Z", "+00:00"))
+            if published.tzinfo is None:
+                raise ValueError("Missing timezone on Telegram post")
+            self.posts[self.post] = (published, "".join(self.body))
+            self.post = None
+
+    def handle_data(self, data):
+        if self.depth:
+            self.body.append(data)
+
+    def handle_endtag(self, tag):
+        if self.depth and tag == "div":
+            self.depth -= 1
+        if self.depth and tag in {"pre", "code"}:
+            self.body.append("\n")
+
+
+TELEGRAM_LINK = re.compile(
+    r"(?<![\w+.-])(?:" + "|".join(sorted(SUPPORTED_SCHEMES)) + r")://[^\s<>\u200b]+",
+    re.IGNORECASE,
+)
+
+
+def fetch_telegram(channel: str, timeout: int) -> SourceFetch:
+    now = dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(hours=48)
+    preview = f"https://t.me/s/{channel}"
+    url = preview
+    before = None
+    latest = None
+    links = []
+    seen = set()
+    for _ in range(100):
+        request = urllib.request.Request(url, headers={"User-Agent": "STenmenB-config-collector/1.0"})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            page = TelegramPage()
+            page.feed(response.read().decode("utf-8", errors="replace"))
+            page.close()
+        if not page.posts:
+            raise ValueError("No dated posts in Telegram public preview")
+        for post, (published, body) in page.posts.items():
+            if latest is None or published > latest:
+                latest = published
+            if cutoff <= published <= now and post not in seen:
+                links.extend(TELEGRAM_LINK.findall(body))
+                seen.add(post)
+        if not page.before or min(date for date, _ in page.posts.values()) < cutoff:
+            break
+        if not page.before.isdecimal() or (before is not None and int(page.before) >= before):
+            raise ValueError("Invalid Telegram pagination cursor")
+        before = int(page.before)
+        url = f"{preview}?before={before}"
+    else:
+        raise ValueError("Telegram history exceeded 100 pages")
+    return SourceFetch("\n".join(links), latest.isoformat(), None)
+
+
 def fetch_source_details(source: str, timeout: int) -> SourceFetch:
+    channel = re.fullmatch(r"https?://t\.me/(?:s/)?([a-z0-9_]+)/?", source, re.I)
+    if channel:
+        return fetch_telegram(channel[1], timeout)
     if source.startswith(("http://", "https://")):
         request = urllib.request.Request(
             normalize_source_url(source),

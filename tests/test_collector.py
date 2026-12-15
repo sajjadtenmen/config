@@ -31,6 +31,36 @@ def vmess_link(name: str) -> str:
 
 
 class CollectorTests(unittest.TestCase):
+    def test_telegram_preview_pages_and_cutoff(self):
+        import datetime as dt
+        import io
+
+        def post(number, hours, body):
+            date = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)
+            return (f'<div data-post="feed/{number}"><div class="tgme_widget_message_text">'
+                    f'{body}</div><time datetime="{date.isoformat()}"></time></div>')
+
+        first = '<a data-before="3"></a>' + post(
+            3, 1, 'New <pre>vless://a@example.org:443?type=ws&amp;security=tls#A</pre>'
+        )
+        older = ('<a data-before="1"></a>' + post(1, 49, 'ss://expired')
+                 + post(2, 47, 'Other<br/><code>trojan://b@example.org:443</code>'))
+        with mock.patch("urllib.request.urlopen", side_effect=[
+            io.BytesIO(first.encode()), io.BytesIO(older.encode())
+        ]) as fetch:
+            result = collector.fetch_source_details("https://t.me/feed", 10)
+        self.assertEqual(fetch.call_args.args[0].full_url, "https://t.me/s/feed?before=3")
+        self.assertEqual(collector.extract_links(result.text), [
+            "vless://a@example.org:443?type=ws&security=tls#A", "trojan://b@example.org:443"
+        ])
+
+    def test_telegram_unavailable_preview_is_a_source_error(self):
+        import io
+
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"<html></html>")):
+            with self.assertRaisesRegex(ValueError, "No dated posts"):
+                collector.fetch_source_details("https://t.me/s/feed", 10)
+
     def test_decodes_base64_subscription(self):
         plain = "vless://id@example.com:443?type=ws&security=tls#old\n"
         encoded = base64.b64encode(plain.encode()).decode()

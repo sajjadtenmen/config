@@ -23,3 +23,8 @@ https://raw.githubusercontent.com/aviamastersgh/vpn-free-russia/main/verified_co
 https://735754647.github.io/Free-Nodes/v2ray.txt
 https://radarhub.top/v2ray.txt
 https://raw.githubusercontent.com/UCSubLink/UCIRANIR/refs/heads/main/output/X.txt
+
+# Public Telegram channels (last 48 hours)
+https://t.me/DeamNet_proxy
+https://t.me/oneclickvpnkeys
+https://t.me/SOSkeyNET
